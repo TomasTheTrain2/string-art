@@ -1,3 +1,3 @@
 # e<u>,<v> = 1 means draw a chord between points u and v; = 0 means don't
-e0,k-1 = 1
+e0,* = 1
 
