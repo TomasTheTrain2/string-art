@@ -7,6 +7,8 @@ m x m sub-squares), and k points evenly spaced around the circle.
 Edges file (--edges FILE): one edge per line, e.g.
     e1,2 = 1      # draw chord between points 1 and 2
     e1,3 = 0      # don't draw it
+    e0,k-1 = 1    # point numbers can use k with + - * / % and brackets
+    e0,k/2 = 1    # (division rounds down)
 Text after # is ignored. Point numbers match the labels in the plot
 (0..k-1 by default; add --one-based to number the points 1..k instead).
 
@@ -20,8 +22,10 @@ angle, and a "Reload edges" button that re-reads the edges file.
 """
 
 import argparse
+import ast
 import itertools
 import math
+import operator
 import re
 
 import matplotlib.pyplot as plt
@@ -75,12 +79,38 @@ def draw_base(ax, n, m, k, start_deg=45.0, label_points=True, first=0):
     return pts
 
 
-EDGE_RE = re.compile(r"^\s*e\s*(\d+)\s*,\s*(\d+)\s*=\s*([01])\s*$", re.I)
+EDGE_RE = re.compile(r"^\s*e\s*([^,=]+?)\s*,\s*([^,=]+?)\s*=\s*([01])\s*$", re.I)
+
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+        ast.Div: operator.floordiv, ast.FloorDiv: operator.floordiv,
+        ast.Mod: operator.mod}
 
 
-def read_edges(path, first=0):
-    """Read lines like 'e1,2 = 1'. Returns a list of (u, v) pairs (0-based)
-    whose value is 1."""
+def eval_point(expr, k):
+    """Evaluate a point number such as '5', 'k-1', 'k/2' or '(k/4)*3'.
+    Only whole numbers, k, + - * / // % and brackets are allowed.
+    Division rounds down, so k/2 with k=25 gives 12."""
+    def ev(node):
+        if isinstance(node, ast.Expression):
+            return ev(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, int):
+            return node.value
+        if isinstance(node, ast.Name) and node.id.lower() == "k":
+            return k
+        if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
+            return _OPS[type(node.op)](ev(node.left), ev(node.right))
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            return -ev(node.operand)
+        raise ValueError(f"can't understand point '{expr}'")
+    try:
+        return ev(ast.parse(expr.strip(), mode="eval"))
+    except (SyntaxError, ZeroDivisionError):
+        raise ValueError(f"can't understand point '{expr}'")
+
+
+def read_edges(path):
+    """Read lines like 'e1,2 = 1' or 'e0,k-1 = 1'. Returns the (u, v)
+    expressions (as text) of every edge whose value is 1."""
     edges = []
     with open(path) as f:
         for lineno, line in enumerate(f, 1):
@@ -91,9 +121,13 @@ def read_edges(path, first=0):
             if not match:
                 raise ValueError(f"{path} line {lineno}: can't read '{line}' "
                                  f"(expected something like e1,2 = 1)")
-            u, v, on = (int(x) for x in match.groups())
-            if on:
-                edges.append((u - first, v - first))
+            u, v, on = match.groups()
+            try:
+                eval_point(u, 4), eval_point(v, 4)  # check it makes sense
+            except ValueError as e:
+                raise ValueError(f"{path} line {lineno}: {e}")
+            if on == "1":
+                edges.append((u, v))
     return edges
 
 
@@ -123,7 +157,8 @@ def get_edges(args, k):
     first = 1 if args.one_based else 0
     edges = []
     if args.edges:
-        edges += read_edges(args.edges, first)
+        for u, v in read_edges(args.edges):
+            edges.append((eval_point(u, k) - first, eval_point(v, k) - first))
     if args.chords:
         from_list = chords_to_edges([int(c) for c in args.chords.split(",")], k)
         if from_list is None:
@@ -191,12 +226,12 @@ def main():
     p.add_argument("--k", type=int, default=24, help="number of points on the circle")
     p.add_argument("--start", type=float, default=45.0,
                    help="angle (degrees) of point 0; default 45 puts it on a square corner")
+    p.add_argument("--chords", type=str, default=None,
+                   help="comma-separated 0/1 list, one per pair (u,v) with u<v")
     p.add_argument("--edges", type=str, default=None,
                    help="file with lines like 'e1,2 = 1' saying which chords to draw")
     p.add_argument("--one-based", action="store_true",
                    help="number points 1..k instead of 0..k-1 (labels and edges file)")
-    p.add_argument("--chords", type=str, default=None,
-                   help="comma-separated 0/1 list, one per pair (u,v) with u<v")
     p.add_argument("--no-labels", action="store_true", help="hide point numbers")
     p.add_argument("--save", type=str, default=None,
                    help="save to file (no window, no sliders)")
