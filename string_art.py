@@ -9,6 +9,10 @@ Edges file (--edges FILE): one edge per line, e.g.
     e1,3 = 0      # don't draw it
     e0,k-1 = 1    # point numbers can use k with + - * / % and brackets
     e0,k/2 = 1    # (division rounds down)
+    e0,* = 1      # * = every point: chords from 0 to all other points
+    e0,1..5 = 1   # a..b = points a to b (inclusive)
+    e0,3 = 0      # lines are applied in order, so = 0 can remove an edge
+                  # that an earlier line switched on
 Text after # is ignored. Point numbers match the labels in the plot
 (0..k-1 by default; add --one-based to number the points 1..k instead).
 
@@ -109,9 +113,10 @@ def eval_point(expr, k):
 
 
 def read_edges(path):
-    """Read lines like 'e1,2 = 1' or 'e0,k-1 = 1'. Returns the (u, v)
-    expressions (as text) of every edge whose value is 1."""
-    edges = []
+    """Read lines like 'e1,2 = 1', 'e0,k-1 = 1', 'e0,* = 1' or 'e0,1..5 = 0'.
+    Returns a list of (u_spec, v_spec, on) in file order; they're expanded
+    for a particular k by expand_edges()."""
+    rules = []
     with open(path) as f:
         for lineno, line in enumerate(f, 1):
             line = line.split("#", 1)[0].strip()
@@ -123,12 +128,41 @@ def read_edges(path):
                                  f"(expected something like e1,2 = 1)")
             u, v, on = match.groups()
             try:
-                eval_point(u, 4), eval_point(v, 4)  # check it makes sense
+                expand_spec(u, 4, 0), expand_spec(v, 4, 0)  # check it makes sense
             except ValueError as e:
                 raise ValueError(f"{path} line {lineno}: {e}")
-            if on == "1":
-                edges.append((u, v))
-    return edges
+            rules.append((u, v, on == "1"))
+    return rules
+
+
+def expand_spec(spec, k, first):
+    """Turn one side of an edge into a list of point numbers (as written in
+    the file): '*' = every point, 'a..b' = a to b inclusive, else one point."""
+    spec = spec.strip()
+    if spec == "*":
+        return list(range(first, k + first))
+    if ".." in spec:
+        lo, hi = spec.split("..", 1)
+        lo, hi = eval_point(lo, k), eval_point(hi, k)
+        return list(range(lo, hi + 1))
+    return [eval_point(spec, k)]
+
+
+def expand_edges(rules, k, first):
+    """Apply the rules in order (later lines override earlier ones) and
+    return the set of 0-based (u, v) pairs, u < v, that are switched on."""
+    on_edges = set()
+    for u_spec, v_spec, on in rules:
+        for u in expand_spec(u_spec, k, first):
+            for v in expand_spec(v_spec, k, first):
+                if u == v:
+                    continue
+                pair = (min(u, v) - first, max(u, v) - first)
+                if on:
+                    on_edges.add(pair)
+                else:
+                    on_edges.discard(pair)
+    return sorted(on_edges)
 
 
 def chords_to_edges(used, k):
@@ -157,8 +191,7 @@ def get_edges(args, k):
     first = 1 if args.one_based else 0
     edges = []
     if args.edges:
-        for u, v in read_edges(args.edges):
-            edges.append((eval_point(u, k) - first, eval_point(v, k) - first))
+        edges += expand_edges(read_edges(args.edges), k, first)
     if args.chords:
         from_list = chords_to_edges([int(c) for c in args.chords.split(",")], k)
         if from_list is None:
