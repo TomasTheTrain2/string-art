@@ -1,6 +1,2 @@
 # point numbers can use k, so this works for any number of points
 e0,k-1 = 1       # first point to last point
-e0,k/2 = 1       # straight across (a diameter)
-e0,k/4 = 1
-e(k/4)*3,k/4 = 1
-e3,5 = 1
