@@ -1,0 +1,8 @@
+# e<u>,<v> = 1 means draw a chord between points u and v; = 0 means don't
+e0,6 = 1
+e6,12 = 1
+e12,18 = 1
+e18,0 = 1
+e0,12 = 1
+e3,15 = 1
+e1,2 = 0

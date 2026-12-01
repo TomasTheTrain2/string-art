@@ -4,18 +4,25 @@ String art visualiser.
 Draws a circle, the square of side n inscribed in it (divided into a grid of
 m x m sub-squares), and k points evenly spaced around the circle.
 
-Chords: pass a 0/1 list with one entry per pair (u, v), u < v, in the order
-(0,1), (0,2), ..., (0,k-1), (1,2), ..., (k-2,k-1)  ->  k*(k-1)/2 entries.
-A 1 means chord u-v is drawn.
+Edges file (--edges FILE): one edge per line, e.g.
+    e1,2 = 1      # draw chord between points 1 and 2
+    e1,3 = 0      # don't draw it
+Text after # is ignored. Point numbers match the labels in the plot
+(0..k-1 by default; add --one-based to number the points 1..k instead).
 
 Examples:
-    python string_art.py --n 4 --m 1 --k 24
-    python string_art.py --n 6 --m 2 --k 36 --save out.png
+    python3 string_art.py --n 4 --m 1 --k 24
+    python3 string_art.py --k 24 --edges edges.txt
+    python3 string_art.py --n 6 --m 2 --k 36 --save out.png
+
+Without --save, a window opens with sliders to change n, m, k and the start
+angle, and a "Reload edges" button that re-reads the edges file.
 """
 
 import argparse
 import itertools
 import math
+import re
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -29,11 +36,11 @@ def circle_points(k, radius, start_deg=45.0):
 
 
 def chord_pairs(k):
-    """All (u, v) with u < v, in the order the 0/1 list uses."""
+    """All (u, v) with u < v, in the order the --chords 0/1 list uses."""
     return list(itertools.combinations(range(k), 2))
 
 
-def draw_base(ax, n, m, k, start_deg=45.0, label_points=True):
+def draw_base(ax, n, m, k, start_deg=45.0, label_points=True, first=0):
     radius = n / math.sqrt(2)  # square inscribed in circle: diagonal = diameter
     half = n / 2
 
@@ -57,8 +64,8 @@ def draw_base(ax, n, m, k, start_deg=45.0, label_points=True):
     ax.scatter(pts[:, 0], pts[:, 1], color="tab:red", s=20, zorder=4)
     if label_points:
         for i, (x, y) in enumerate(pts):
-            ax.annotate(str(i), (x * 1.08, y * 1.08), ha="center", va="center",
-                        fontsize=8)
+            ax.annotate(str(i + first), (x * 1.08, y * 1.08), ha="center",
+                        va="center", fontsize=8)
 
     lim = radius * 1.2
     ax.set_xlim(-lim, lim)
@@ -68,16 +75,113 @@ def draw_base(ax, n, m, k, start_deg=45.0, label_points=True):
     return pts
 
 
-def draw_chords(ax, pts, used):
-    """Draw chord (u, v) wherever used[index] == 1."""
-    pairs = chord_pairs(len(pts))
+EDGE_RE = re.compile(r"^\s*e\s*(\d+)\s*,\s*(\d+)\s*=\s*([01])\s*$", re.I)
+
+
+def read_edges(path, first=0):
+    """Read lines like 'e1,2 = 1'. Returns a list of (u, v) pairs (0-based)
+    whose value is 1."""
+    edges = []
+    with open(path) as f:
+        for lineno, line in enumerate(f, 1):
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            match = EDGE_RE.match(line)
+            if not match:
+                raise ValueError(f"{path} line {lineno}: can't read '{line}' "
+                                 f"(expected something like e1,2 = 1)")
+            u, v, on = (int(x) for x in match.groups())
+            if on:
+                edges.append((u - first, v - first))
+    return edges
+
+
+def chords_to_edges(used, k):
+    """Turn a 0/1 list (one per pair u<v) into a list of (u, v) pairs."""
+    pairs = chord_pairs(k)
     if len(used) != len(pairs):
-        raise ValueError(f"Expected {len(pairs)} chord values for k={len(pts)}, "
-                         f"got {len(used)}")
-    for (u, v), on in zip(pairs, used):
-        if on:
-            ax.plot([pts[u, 0], pts[v, 0]], [pts[u, 1], pts[v, 1]],
-                    color="tab:green", lw=0.8, zorder=3)
+        return None
+    return [pair for pair, on in zip(pairs, used) if on]
+
+
+def draw_edges(ax, pts, edges):
+    """Draw each (u, v) chord. Returns how many were skipped because a point
+    number is out of range for the current k."""
+    k = len(pts)
+    skipped = 0
+    for u, v in edges:
+        if not (0 <= u < k and 0 <= v < k) or u == v:
+            skipped += 1
+            continue
+        ax.plot([pts[u, 0], pts[v, 0]], [pts[u, 1], pts[v, 1]],
+                color="tab:green", lw=0.8, zorder=3)
+    return skipped
+
+
+def get_edges(args, k):
+    first = 1 if args.one_based else 0
+    edges = []
+    if args.edges:
+        edges += read_edges(args.edges, first)
+    if args.chords:
+        from_list = chords_to_edges([int(c) for c in args.chords.split(",")], k)
+        if from_list is None:
+            print("Note: --chords list doesn't match k, ignoring it")
+        else:
+            edges += from_list
+    return edges
+
+
+def render(ax, n, m, k, start, labels, args):
+    ax.clear()
+    first = 1 if args.one_based else 0
+    pts = draw_base(ax, n, m, k, start, labels, first)
+    note = ""
+    try:
+        skipped = draw_edges(ax, pts, get_edges(args, k))
+        if skipped:
+            note = (f"\n({skipped} edge(s) skipped: point number outside "
+                    f"{first}..{k - 1 + first})")
+    except (OSError, ValueError) as e:
+        note = f"\n(edges file error: {e})"
+    ax.set_title(f"n={n:g}, m={m:g}, k={k}{note}", fontsize=10)
+
+
+def interactive(args):
+    from matplotlib.widgets import Button, CheckButtons, Slider
+
+    fig = plt.figure(figsize=(8, 9.5))
+    ax = fig.add_axes([0.05, 0.30, 0.9, 0.65])
+
+    s_n = Slider(fig.add_axes([0.20, 0.20, 0.50, 0.03]), "n (square)", 1, 20,
+                 valinit=args.n, valstep=0.5)
+    s_m = Slider(fig.add_axes([0.20, 0.15, 0.50, 0.03]), "m (sub-square)", 0.25, 10,
+                 valinit=args.m, valstep=0.25)
+    s_k = Slider(fig.add_axes([0.20, 0.10, 0.50, 0.03]), "k (points)", 3, 120,
+                 valinit=args.k, valstep=1)
+    s_start = Slider(fig.add_axes([0.20, 0.05, 0.50, 0.03]), "start angle", 0, 360,
+                     valinit=args.start, valstep=1)
+    check = CheckButtons(fig.add_axes([0.82, 0.11, 0.14, 0.06]), ["labels"],
+                         [not args.no_labels])
+    reload_btn = Button(fig.add_axes([0.82, 0.04, 0.14, 0.05]), "Reload edges")
+
+    def update(_=None):
+        n = s_n.val
+        m = min(s_m.val, n)  # sub-squares can't be bigger than the square
+        render(ax, n, m, int(s_k.val), s_start.val,
+               check.get_status()[0], args)
+        fig.canvas.draw_idle()
+
+    for s in (s_n, s_m, s_k, s_start):
+        s.on_changed(update)
+    check.on_clicked(update)
+    reload_btn.on_clicked(update)  # re-reads the edges file after you edit it
+
+    update()
+    # keep references alive so the widgets keep responding
+    fig._widgets = (s_n, s_m, s_k, s_start, check, reload_btn)
+    return fig
 
 
 def main():
@@ -87,22 +191,24 @@ def main():
     p.add_argument("--k", type=int, default=24, help="number of points on the circle")
     p.add_argument("--start", type=float, default=45.0,
                    help="angle (degrees) of point 0; default 45 puts it on a square corner")
+    p.add_argument("--edges", type=str, default=None,
+                   help="file with lines like 'e1,2 = 1' saying which chords to draw")
+    p.add_argument("--one-based", action="store_true",
+                   help="number points 1..k instead of 0..k-1 (labels and edges file)")
     p.add_argument("--chords", type=str, default=None,
                    help="comma-separated 0/1 list, one per pair (u,v) with u<v")
     p.add_argument("--no-labels", action="store_true", help="hide point numbers")
-    p.add_argument("--save", type=str, default=None, help="save to file instead of showing")
+    p.add_argument("--save", type=str, default=None,
+                   help="save to file (no window, no sliders)")
     args = p.parse_args()
 
-    fig, ax = plt.subplots(figsize=(7, 7))
-    pts = draw_base(ax, args.n, args.m, args.k, args.start, not args.no_labels)
-    if args.chords:
-        draw_chords(ax, pts, [int(c) for c in args.chords.split(",")])
-    ax.set_title(f"n={args.n:g}, m={args.m:g}, k={args.k}")
-
     if args.save:
+        fig, ax = plt.subplots(figsize=(7, 7))
+        render(ax, args.n, args.m, args.k, args.start, not args.no_labels, args)
         fig.savefig(args.save, dpi=150, bbox_inches="tight")
         print(f"Saved to {args.save}")
     else:
+        interactive(args)
         plt.show()
 
 
